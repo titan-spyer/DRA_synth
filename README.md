@@ -1,74 +1,35 @@
-# DRA-Synth: AI-Driven Inverse Rectangular DRA Bandwidth Synthesizer
+# DRA-Synth: Research-Grade Multi-Mode Inverse RDRA Engineering Studio
 
-**DRA-Synth** is an electromagnetic inverse-design system for aperture-coupled **Rectangular Dielectric Resonator Antennas (RDRAs)** operating in the fundamental $TE_{111}^y$ mode across **3.0–8.0 GHz**. It pairs an analytical **Dielectric Waveguide Model (DWM)** physics solver with a **PyTorch Tandem Neural Network (TNN)** to resolve the electromagnetic one-to-many non-uniqueness problem and provide real-time physical verification via an interactive Streamlit dashboard.
-
----
-
-## Project Structure
-
-```text
-DRA_SYSTEM/
-├── app.py                  # Interactive Streamlit engineering dashboard & 3D preview
-├── requirements.txt        # Python dependencies
-├── README.md               # Setup, physics formulation, and usage guide
-├── data/
-│   └── dra_dataset.csv     # 3,000 LHS-sampled valid RDRA designs (generated)
-├── models/
-│   ├── forward_net.pth     # Trained ForwardNet surrogate weights (generated)
-│   ├── inverse_net.pth     # Trained InverseNet synthesizer weights (generated)
-│   └── scaler.json         # Min-Max feature bounds & S11 normalization metadata
-└── src/
-    ├── dwm_physics.py      # Analytical DWM solver & Latin Hypercube dataset generator
-    └── train_tnn.py        # PyTorch Tandem Neural Network training pipeline
-```
+**DRA-Synth** is an AI-driven electromagnetic synthesis and verification platform for aperture-coupled **Rectangular Dielectric Resonator Antennas (RDRAs)** across **3.0–8.0 GHz**. It combines a coupled dual-mode ($TE_{111}^y + TE_{113}^y$) **Dielectric Waveguide Model (DWM)** solver, a **PyTorch Tandem Neural Network (TNN)** with constrained commercial ceramic optimization, a **300-run Monte Carlo CNC & air-gap yield analyzer**, far-field radiation pattern modeling, and **Ansys HFSS (`PyAEDT`)** script export.
 
 ---
 
-## Mathematical Formulation
+## Key Capabilities
 
-### 1. Dielectric Waveguide Model ($TE_{111}^y$ Mode)
-
-For a rectangular dielectric block of width $W$, length $L$, height $H$, and relative permittivity $\varepsilon_r$ mounted on an infinite ground plane ($z = 0$):
-
-- Transverse wavenumbers from magnetic-wall and ground-plane image boundary conditions:
-  $$k_x = \frac{\pi}{W}, \qquad k_z = \frac{\pi}{2H}$$
-- Transcendental characteristic equation along the $y$-axis:
-  $$k_y \tan\left(\frac{k_y L}{2}\right) = \sqrt{(\varepsilon_r - 1)k_0^2 - k_y^2}, \qquad k_0^2 = \frac{k_x^2 + k_y^2 + k_z^2}{\varepsilon_r}$$
-  Solved numerically via Brent's root-finding method (`scipy.optimize.brentq`) to obtain resonant frequency $f_0 = \frac{c_0 k_0}{2\pi}$.
-- Radiation quality factor $Q_{rad}$ from equivalent magnetic dipole radiation into the upper half-space:
-  $$Q_{rad} = \frac{3\pi}{128} \frac{\varepsilon_r}{(\varepsilon_r - 1)^2} \frac{W L H \, k_x^2 k_y^2 k_z^2 (k_x^2 + k_z^2)}{k_0^5 \sin^2(k_y L / 2)} \left(1 + \frac{\sin(k_y L)}{k_y L}\right)$$
-- Single-port resonator return loss across $f \in [3.0, 8.0]\text{ GHz}$ (101 frequency points) with slot coupling factor $\beta$:
-  $$\Gamma(f) = \frac{(1 - \beta) + j Q_{rad}\left(\frac{f}{f_0} - \frac{f_0}{f}\right)}{(1 + \beta) + j Q_{rad}\left(\frac{f}{f_0} - \frac{f_0}{f}\right)}, \qquad S_{11}(f) = 20 \log_{10}|\Gamma(f)|$$
-
-### 2. Tandem Neural Network (TNN) Architecture
-
-Multiple distinct geometries $[W, L, H, \varepsilon_r, \text{slot\_ratio}]$ can yield nearly identical $S_{11}$ curves, causing standard inverse neural networks to average conflicting solutions. DRA-Synth resolves this via a two-stage Tandem Neural Network:
-
-1. **ForwardNet** (`5 -> 128 -> 256 -> 256 -> 101`, ReLU): Trained for 150 epochs (`Adam`, `lr=1e-3`, `MSELoss`) to map Min-Max scaled geometry parameters to normalized $S_{11}/30$ spectra, then frozen.
-2. **InverseNet** (`101 -> 256 -> 256 -> 128 -> 5`, ReLU + Sigmoid): Trained for 200 epochs in series with the frozen `ForwardNet` by minimizing $\text{MSE}(\text{ForwardNet}(\text{InverseNet}(S_{11})), S_{11})$.
+1. **Multi-Mode Physics Engine (`src/dwm_physics.py`)**:
+   - Solves both fundamental $TE_{111}^y$ ($k_z = \frac{\pi}{2H}$) and higher-order $TE_{113}^y$ ($k_z = \frac{3\pi}{2H}$) modes via `scipy.optimize.brentq`.
+   - Combines coupled modal normalized impedances $Z_{\text{norm}}(f) = Z_{111}(f) + Z_{113}(f)$ to capture realistic mode merging and ultra-wideband ($>20\%$) $-10\text{ dB}$ impedance bandwidths.
+   - Models adhesive air-gap detuning via $\varepsilon_{\text{eff}} = \frac{\varepsilon_r (H + g)}{H + \varepsilon_r g}$.
+   - Computes $E$-plane ($\phi = 0^\circ$) and $H$-plane ($\phi = 90^\circ$) far-field gain patterns (dBi) and numerically integrated peak directivity/gain.
+2. **Tandem Neural Network & Commercial Material Optimizer (`src/train_tnn.py`)**:
+   - Trains `ForwardNet` (200 epochs) and `InverseNet` (250 epochs) on 4,000 LHS-sampled multi-mode designs.
+   - `synthesize_constrained_geometry()` supports both unconstrained single-pass synthesis and locked commercial ceramic optimization (`Alumina 99.5%`, `Rogers RO3010`, `Rogers TMM13i`, `Barium Titanate Composite`) using 120 steps of Adam optimization through the frozen `ForwardNet`.
+3. **3-Tab Streamlit Engineering Studio (`app.py`)**:
+   - **Tab 1 — Inverse Synthesis & 3D Geometry:** Single-band/mode-merged or Dual-Band 5G synthesis, KPI cards, non-overlapping Plotly $S_{11}$ comparison, and interactive 3D RDRA + coupling slot wireframe preview.
+   - **Tab 2 — Pre-Fabrication Tolerance & Yield:** 300-run Monte Carlo simulation ($\Delta W, \Delta L, \Delta H \sim \mathcal{N}(0, 0.08\text{ mm})$, $g \sim U(0, 0.06\text{ mm})$) with First-Pass Yield (%), Mean Frequency Shift, and Min/Max $S_{11}$ envelope.
+   - **Tab 3 — Far-Field Patterns & Ansys HFSS Export:** Interactive $E$-plane and $H$-plane polar gain plots, complete `pyaedt` HFSS script generator, and one-click `.py` / `.json` downloads.
 
 ---
 
-## Setup & Execution
+## Execution
 
-### 1. Create Environment & Install Dependencies
 ```powershell
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-```
+# 1. Regenerate 4,000 multi-mode DWM samples
+.venv\Scripts\python.exe src\dwm_physics.py
 
-### 2. Generate Physics Dataset (`3,000` LHS Samples)
-```powershell
-python src/dwm_physics.py
-```
+# 2. Train Tandem Neural Network
+.venv\Scripts\python.exe src\train_tnn.py
 
-### 3. Train Tandem Neural Network
-```powershell
-python src/train_tnn.py
-```
-
-### 4. Launch Interactive Dashboard
-```powershell
-streamlit run app.py
+# 3. Launch Engineering Studio
+.venv\Scripts\streamlit.exe run app.py
 ```

@@ -1,10 +1,10 @@
-"""PyTorch Tandem Neural Network (TNN) architecture and training pipeline for RDRA inverse design."""
+"""PyTorch Tandem Neural Network (TNN) training pipeline and constrained commercial material optimizer."""
 
 from __future__ import annotations
 
 import json
 import os
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -92,11 +92,91 @@ def load_and_preprocess(
     return x_train, y_train, x_val, y_val, scaler_info
 
 
+def synthesize_constrained_geometry(
+    fwd_model: ForwardNet,
+    inv_model: InverseNet,
+    target_s11_norm: np.ndarray | torch.Tensor,
+    x_min: np.ndarray | list,
+    x_max: np.ndarray | list,
+    locked_er: Optional[float] = None,
+    steps: int = 120,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Synthesize RDRA geometry with optional commercial permittivity constraint.
+
+    When locked_er is None, performs single-pass InverseNet inference.
+    When locked_er is set, locks er and runs Adam optimization on [W, L, H, slot_ratio]
+    through the frozen ForwardNet to minimize MSE against target_s11_norm.
+
+    Returns:
+        Tuple of (physical_params [W_mm, L_mm, H_mm, er, slot_ratio], surrogate_s11_norm).
+    """
+    device = next(fwd_model.parameters()).device
+    x_min_arr = np.asarray(x_min, dtype=np.float64)
+    x_max_arr = np.asarray(x_max, dtype=np.float64)
+
+    if isinstance(target_s11_norm, torch.Tensor):
+        y_t = target_s11_norm.detach().to(device=device, dtype=torch.float32)
+    else:
+        y_t = torch.tensor(target_s11_norm, device=device, dtype=torch.float32)
+    if y_t.ndim == 1:
+        y_t = y_t.unsqueeze(0)
+
+    fwd_model.eval()
+    inv_model.eval()
+
+    with torch.no_grad():
+        x_init = inv_model(y_t)
+        if locked_er is None:
+            surr_norm = fwd_model(x_init).squeeze(0).cpu().numpy().astype(np.float64)
+            x_norm_np = x_init.squeeze(0).cpu().numpy().astype(np.float64)
+            x_phys = x_norm_np * (x_max_arr - x_min_arr) + x_min_arr
+            return x_phys, surr_norm
+
+    # Constrained optimization: lock er (index 3) and optimize [W, L, H, slot_ratio]
+    er_span = max(x_max_arr[3] - x_min_arr[3], 1e-8)
+    er_norm_val = float(np.clip((float(locked_er) - x_min_arr[3]) / er_span, 0.0, 1.0))
+    er_norm_t = torch.tensor([[er_norm_val]], device=device, dtype=torch.float32)
+
+    free_init = torch.cat([x_init[:, :3], x_init[:, 4:5]], dim=1).clamp(1e-4, 1.0 - 1e-4)
+    u_free = torch.logit(free_init).detach().clone().requires_grad_(True)
+
+    optimizer = torch.optim.Adam([u_free], lr=0.05)
+    criterion = nn.MSELoss()
+
+    # Temporarily ensure frozen ForwardNet doesn't accumulate parameter grads
+    prev_grad_flags = [p.requires_grad for p in fwd_model.parameters()]
+    for p in fwd_model.parameters():
+        p.requires_grad_(False)
+
+    try:
+        for _ in range(steps):
+            optimizer.zero_grad()
+            free_sig = torch.sigmoid(u_free)
+            x_full = torch.cat([free_sig[:, :3], er_norm_t, free_sig[:, 3:4]], dim=1)
+            pred_s11 = fwd_model(x_full)
+            loss = criterion(pred_s11, y_t)
+            loss.backward()
+            optimizer.step()
+    finally:
+        for p, flag in zip(fwd_model.parameters(), prev_grad_flags):
+            p.requires_grad_(flag)
+
+    with torch.no_grad():
+        free_sig = torch.sigmoid(u_free)
+        x_full = torch.cat([free_sig[:, :3], er_norm_t, free_sig[:, 3:4]], dim=1)
+        surr_norm = fwd_model(x_full).squeeze(0).cpu().numpy().astype(np.float64)
+        x_norm_np = x_full.squeeze(0).cpu().numpy().astype(np.float64)
+        x_phys = x_norm_np * (x_max_arr - x_min_arr) + x_min_arr
+        x_phys[3] = float(locked_er)
+
+    return x_phys, surr_norm
+
+
 def train_tandem_nn(
     csv_path: str = "data/dra_dataset.csv",
     models_dir: str = "models",
-    forward_epochs: int = 150,
-    inverse_epochs: int = 200,
+    forward_epochs: int = 200,
+    inverse_epochs: int = 250,
     batch_size: int = 64,
     lr: float = 1e-3,
     seed: int = 42,
@@ -133,7 +213,7 @@ def train_tandem_nn(
             loss.backward()
             fwd_opt.step()
 
-        if epoch % 30 == 0 or epoch == forward_epochs:
+        if epoch % 40 == 0 or epoch == forward_epochs:
             forward_net.eval()
             with torch.no_grad():
                 val_mse = criterion(forward_net(x_val_t), y_val_t).item()
@@ -143,7 +223,6 @@ def train_tandem_nn(
     with torch.no_grad():
         fwd_val_mse = criterion(forward_net(x_val_t), y_val_t).item()
 
-    # Freeze ForwardNet weights
     for param in forward_net.parameters():
         param.requires_grad = False
 
@@ -163,7 +242,7 @@ def train_tandem_nn(
             loss.backward()
             inv_opt.step()
 
-        if epoch % 40 == 0 or epoch == inverse_epochs:
+        if epoch % 50 == 0 or epoch == inverse_epochs:
             inverse_net.eval()
             with torch.no_grad():
                 val_recon = forward_net(inverse_net(y_val_t))
