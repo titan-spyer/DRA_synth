@@ -835,6 +835,19 @@ def main() -> None:
         with st.expander("Preview Generated Ansys HFSS (PyAEDT) Script", expanded=True):
             st.code(hfss_script, language="python")
 
+    st.markdown("---")
+    st.markdown(
+        "<div style='text-align: center; color: #94a3b8; font-size: 0.9rem; padding: 0.5rem 0;'>"
+        "© 2026 <a href='https://titan-spyer.github.io/' target='_blank' rel='noopener noreferrer' "
+        "style='color: #38bdf8; text-decoration: none; font-weight: 600;'>Satyabrata Behera</a>. "
+        "All rights reserved. | Developed under the guidance of "
+        "<a href='https://www.vssut.ac.in/department/faculty-profile/electronics-and-tele-communication/rasmita-sahu' "
+        "target='_blank' rel='noopener noreferrer' style='color: #38bdf8; text-decoration: none; font-weight: 600;'>"
+        "Dr. Rasmita Sahu</a>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
 
 if __name__ == "__main__":
     main()
